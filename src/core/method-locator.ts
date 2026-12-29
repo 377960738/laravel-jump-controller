@@ -1,3 +1,5 @@
+import { SourceCache } from './source-cache';
+
 const PhpParser: new (options: unknown) => { parseCode(source: string, filename: string): unknown } = require('php-parser');
 
 interface NodeLike {
@@ -10,6 +12,34 @@ interface LocationLike { start: { offset: number }; end: { offset: number } }
 
 const parser = new PhpParser({ parser: { suppressErrors: true }, ast: { withPositions: true } });
 
+// Route files usually reference the same controller many times. ASTs are large, so only
+// recent ones are kept; the resolved symbols are small and can cover many more controllers.
+const AST_CACHE_LIMIT = 40;
+const SYMBOL_CACHE_LIMIT = 300;
+const astCache = new SourceCache<unknown>(AST_CACHE_LIMIT);
+
+function parseController(source: string): unknown {
+  return astCache.resolve(source, () => {
+    try {
+      return parser.parseCode(source, 'controller.php');
+    } catch {
+      return undefined;
+    }
+  });
+}
+
+function memoizeBySource<A extends (string | undefined)[], R>(
+  compute: (source: string, ...args: A) => R,
+): (source: string, ...args: A) => R {
+  const cache = new SourceCache<Map<string, R>>(SYMBOL_CACHE_LIMIT);
+  return (source, ...args) => {
+    const results = cache.resolve(source, () => new Map<string, R>());
+    const key = JSON.stringify(args);
+    if (!results.has(key)) results.set(key, compute(source, ...args));
+    return results.get(key) as R;
+  };
+}
+
 export interface ControllerClassSnapshot {
   offset: number;
   parent?: string;
@@ -19,12 +49,8 @@ export interface ControllerClassSnapshot {
 export type ControllerSnapshot = ReadonlyMap<string, ControllerClassSnapshot>;
 
 export function controllerSnapshot(source: string): ControllerSnapshot | undefined {
-  let ast: unknown;
-  try {
-    ast = parser.parseCode(source, 'controller.php');
-  } catch {
-    return undefined;
-  }
+  const ast = parseController(source);
+  if (ast === undefined) return undefined;
   const classes = new Map<string, ControllerClassSnapshot>();
   collectClassSnapshots(ast, classes);
   for (const [name, snapshot] of classes) {
@@ -47,35 +73,20 @@ export function controllerSymbolChanged(
   return method === undefined ? false : before.methods.get(method.toLowerCase()) !== after.methods.get(method.toLowerCase());
 }
 
-export function locateMethod(source: string, method: string, className?: string): number | undefined {
-  let ast: unknown;
-  try {
-    ast = parser.parseCode(source, 'controller.php');
-  } catch {
-    return undefined;
-  }
+export const locateMethod = memoizeBySource((source: string, method: string, className?: string): number | undefined => {
+  const ast = parseController(source);
   const scope = className ? findClassNode(ast, className) : undefined;
   return findMethod(scope ?? ast, method.toLowerCase());
-}
+});
 
-export function locateClass(source: string, className?: string): number | undefined {
-  let ast: unknown;
-  try {
-    ast = parser.parseCode(source, 'controller.php');
-  } catch {
-    return undefined;
-  }
+export const locateClass = memoizeBySource((source: string, className?: string): number | undefined => {
+  const ast = parseController(source);
   const classNode = className ? findClassNode(ast, className) : findClassNode(ast);
   return classNode ? nameOffset(classNode) : undefined;
-}
+});
 
-export function parentClassName(source: string, className: string): string | undefined {
-  let ast: unknown;
-  try {
-    ast = parser.parseCode(source, 'controller.php');
-  } catch {
-    return undefined;
-  }
+export const parentClassName = memoizeBySource((source: string, className: string): string | undefined => {
+  const ast = parseController(source);
   const classNode = findClassNode(ast, className);
   if (!classNode) return undefined;
   const parent = classNode && isNode(classNode.extends) && typeof classNode.extends.name === 'string'
@@ -93,7 +104,7 @@ export function parentClassName(source: string, className: string): string | und
     return [namespace, normalized.slice('namespace\\'.length)].filter(Boolean).join('\\');
   }
   return [namespace, normalized].filter(Boolean).join('\\');
-}
+});
 
 function findMethod(value: unknown, method: string): number | undefined {
   if (!isNode(value)) return undefined;
