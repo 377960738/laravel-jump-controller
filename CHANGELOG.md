@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse Controller ASTs and resolved symbol offsets by file contents, so large route files no longer reparse the same Controller for every route and block the extension host.
+
 ## 0.2.5 - October 07, 2026
 
 - Resolve controller actions in conventional Lumen and Dingo API instance routers (`$router`, `$app` and `$api`), fixing [#6](https://github.com/377960738/laravel-jump-controller/issues/6) without treating arbitrary object calls as routes.
